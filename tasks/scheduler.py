@@ -568,8 +568,24 @@ def sync_all_tasks():
         ~has_hosts | has_matching_host
     ).distinct()
     logger.info(f'找到 {tasks.count()} 个匹配任务')
+    active_job_ids = set()
     for config in tasks:
         register_task(config)
+        # 只有 cron 非空且格式合法（5段）的任务才会真正注册 job
+        if len(config.cron_expression.strip().split()) == 5:
+            active_job_ids.add(build_job_id(config))
+
+    # 清理已禁用或不再分配给当前机器的残留 job（多机部署：其他机器禁用后本机需感知）
+    try:
+        for job in scheduler.get_jobs(jobstore='tasks'):
+            if job.id.startswith('task_') and job.id not in active_job_ids:
+                try:
+                    scheduler.remove_job(job.id, jobstore='tasks')
+                    logger.info(f'同步清理: 移除已失效的 job {job.id}')
+                except Exception as e:
+                    logger.warning(f'同步清理 job {job.id} 失败: {e}')
+    except Exception as e:
+        logger.warning(f'同步清理 job 列表失败: {e}')
 
 def start():
     """启动调度器"""
